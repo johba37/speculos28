@@ -1,0 +1,6 @@
+# Functional tests for LedgerHQ/app-ethereum at 692cf0f.
+pytest
+ecdsa
+web3~=7.0
+ragger[speculos]==1.50.0
+py_ecc

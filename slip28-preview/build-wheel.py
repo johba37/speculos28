@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent / "speculos"
-VERSION = "0.27.9.dev1+slip28.g7c7b4e1"
+VERSION = "0.27.9.dev2+slip28.g7c7b4e1"
 
 
 def main():

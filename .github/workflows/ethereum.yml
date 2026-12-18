@@ -1,0 +1,43 @@
+name: Ethereum integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ethereum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user-static \
+            clang-18 lld-18 llvm-18 gcc-arm-none-eabi libnewlib-dev python3-venv
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/preview"
+          echo "$RUNNER_TEMP/preview/bin" >> "$GITHUB_PATH"
+      - name: Build Speculos and run the ARM tests
+        run: |
+          cmake -S speculos -B speculos/build -DCMAKE_TOOLCHAIN_FILE=gcc-arm.cmake
+          cmake --build speculos/build --target openssl cmocka blst -j4
+          cmake --build speculos/build -j4
+          ctest --test-dir speculos/build --output-on-failure -j4
+      - name: Build and test the developer wheel
+        run: |
+          ./slip28-preview/build-probe.sh
+          python -m pip install setuptools wheel
+          python slip28-preview/build-wheel.py
+          python -m pip install ./dist/speculos-*.whl -r examples/ethereum/requirements.txt
+          speculos-slip28-check
+      - name: Test Ethereum on Stax and Nano S+
+        run: ./examples/ethereum/run.sh

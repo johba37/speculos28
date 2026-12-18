@@ -8,6 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if __has_include("os_pic.h")
+#include "os_pic.h"
+#endif
+
 enum {
   SPECULOS_SLIP28_MODE = 0x80,
   SLIP28_ACCOUNT = 0,
@@ -48,9 +52,15 @@ static inline size_t slip28_encode(uint32_t *buffer, size_t capacity,
     if (!labels[i].bytes || n == 0 || n > 110 || capacity - pos < n + 1) {
       return 0;
     }
+    // An SDK build can place the label table in flash with link-time
+    // pointers. Resolve each pointer once. The fixed-address probe has no SDK.
+    const uint8_t *bytes = labels[i].bytes;
+#ifdef PIC
+    bytes = (const uint8_t *)PIC(bytes);
+#endif
     p[pos++] = (uint8_t)n;
     for (size_t j = 0; j < n; ++j) {
-      p[pos++] = labels[i].bytes[j];
+      p[pos++] = bytes[j];
     }
   }
   return pos;

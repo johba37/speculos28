@@ -2,7 +2,7 @@
 
 Test [SLIP-0028](https://github.com/satoshilabs/slips/pull/2136) derivation in a Ledger app using a modified Speculos simulator. The included ARM app checks two [ERC-8499 test vectors](https://github.com/ethereum/ERCs/blob/899c3000c277870836e9985f36102da250c09cb4/assets/erc-8499/vectors.json) for Ethereum account 0, an ML-DSA-65 seed and an application secret. It reports pass or fail without printing the derived bytes.
 
-**[Download the developer kit](https://github.com/johba37/speculos28/releases/download/slip28-preview1/speculos-slip28-preview1.tar.gz)** · [Checksum](https://github.com/johba37/speculos28/releases/download/slip28-preview1/speculos-slip28-preview1.sha256) · [Integration guide](slip28-preview/README.md) · [Release notes](https://github.com/johba37/speculos28/releases/tag/slip28-preview1)
+**[Download the developer kit](https://github.com/johba37/speculos28/releases/download/slip28-preview2/speculos-slip28-preview2.tar.gz)** · [Checksum](https://github.com/johba37/speculos28/releases/download/slip28-preview2/speculos-slip28-preview2.sha256) · [Integration guide](slip28-preview/README.md) · [Release notes](https://github.com/johba37/speculos28/releases/tag/slip28-preview2)
 
 This unofficial preview is for simulator builds and public test phrases only. Mode `0x80` is experimental. Keep it out of hardware builds. The simulator derives key inputs. Your app handles key generation, signing and user approval.
 
@@ -13,12 +13,12 @@ Use Python 3.11 or later and a fresh virtual environment. The wheel provides the
 ```sh
 set -e
 sudo apt-get install -y curl python3-venv qemu-user-static
-base=https://github.com/johba37/speculos28/releases/download/slip28-preview1
-curl -fLO "$base/speculos-slip28-preview1.tar.gz"
-curl -fLO "$base/speculos-slip28-preview1.sha256"
-sha256sum -c speculos-slip28-preview1.sha256
-tar -xzf speculos-slip28-preview1.tar.gz
-cd speculos-slip28-preview1
+base=https://github.com/johba37/speculos28/releases/download/slip28-preview2
+curl -fLO "$base/speculos-slip28-preview2.tar.gz"
+curl -fLO "$base/speculos-slip28-preview2.sha256"
+sha256sum -c speculos-slip28-preview2.sha256
+tar -xzf speculos-slip28-preview2.tar.gz
+cd speculos-slip28-preview2
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install ./dist/speculos-*.whl
@@ -34,6 +34,10 @@ PASS: stax API 27 matched the ERC-8499 ML-DSA-65 seed and account secret.
 Use `--model flex`, `--model apex_p`, `--model nanox` or `--model nanosp` to change the simulated device. The preview has been tested on Linux x86-64 with Python 3.12. VNC is omitted.
 
 ## Develop an app
+
+**Preview 2 fixes a crash in SDK builds.** If you copied the Preview 1 header into an app, replace it with [slip28_preview.h](slip28-preview/slip28_preview.h) and rebuild. The corrected encoder resolves relocated strings in flash. The simulator ABI is unchanged.
+
+[Run the Ethereum integration tests](examples/ethereum/README.md) to check the actual Ledger Ethereum app on simulated Stax and Nano S+. The tests build stock, permission-denied and preview variants and exercise existing Ethereum signing and rejection flows.
 
 - [Integrate the C path encoder](slip28-preview/README.md#integrate-a-ledger-app) and declare the SLIP-0021 permission and prefix.
 - [Inspect the ARM probe](slip28-preview/probe.c) or the [derivation code](speculos/src/bolos/hdkey/src/hdkey_slip28.c). Each call returns a 32-byte secret. Labels are limited to 110 bytes.
