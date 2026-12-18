@@ -8,6 +8,7 @@
 #define HDW_NORMAL         0
 #define HDW_ED25519_SLIP10 1
 #define HDW_SLIP21         2
+#define HDW_SLIP28         0x80u // Experimental, Speculos only
 
 #define BIP32_SECP_SEED_LENGTH 12
 #define BIP32_NIST_SEED_LENGTH 14

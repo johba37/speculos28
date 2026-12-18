@@ -68,6 +68,7 @@ add_library(emu
         bolos/os_address_book.c
         bolos/hdkey/src/hdkey.c
         bolos/hdkey/src/hdkey_validate.c
+        bolos/hdkey/src/hdkey_slip28.c
         bolos/hdkey/src/hdkey_zip32.c
         bolos/hdkey/src/hdkey_bip32.c
         bolos/hdkey/src/hdkey_bls12377.c

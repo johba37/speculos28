@@ -67,6 +67,62 @@ $ echo 'b0 01 00 00 00' \
 00000012
 ```
 
+## Experimental SLIP-0028 derivation
+
+This build implements the [SLIP-0028 draft at 151c75c](https://github.com/satoshilabs/slips/blob/151c75c6389cad2ec5649fa6ff9a174ad7da7472/slip-0028.md).
+Mode `0x80` and the byte encoding below are local to Speculos. Keep calls behind
+a simulator-only build flag. The [Ledger SDK](https://github.com/LedgerHQ/ledger-secure-sdk/blob/master/include/os_hdkey.h)
+does not assign this mode to SLIP-0028.
+
+The simulator derives one 32-byte [SLIP-0021](https://github.com/satoshilabs/slips/blob/master/slip-0021.md)
+secret from its configured seed. For key generation, call once per input label
+and take the leading bytes required by the [SLIP-0027 registry](https://github.com/satoshilabs/slips/blob/master/slip-0027.md#scheme-registry).
+For example, ML-DSA-44 uses all 32 bytes of `seed`. SLH-DSA-SHAKE-128s uses
+the first 16 bytes each of `SK.seed`, `SK.prf` and `PK.seed`. The app chooses
+valid labels for the coin and scheme and performs key generation.
+
+Start the path with the ten bytes `\0SLIP-0028`, then one byte for the kind and
+one byte for the number of following labels. Encode each label as a one-byte
+length and 1–110 bytes of data. Only the purpose and the individual labels enter
+the derivation. Use distinct application and script labels to avoid collisions.
+
+| Kind | Labels after the purpose |
+| --- | --- |
+| 0 (account) | coin, account, script, scheme, key index, input |
+| 1 (UTXO) | coin, account, script, scheme, change, address index, input |
+| 2 (application) | coin, account, application, then any application-defined labels up to 255 labels total |
+
+Encode integers as decimal ASCII without leading zeros. Use the unhardened
+SLIP-0044 coin number and change `0` or `1`. Apps with derivation restrictions
+need SLIP-0021 permission and a matching byte prefix such as `\0SLIP-0028`.
+
+This example derives the ML-DSA-44 seed for coin 60, account 2 and key 0.
+The path length counts bytes. Pass no chain code or seed override.
+
+```c
+static bolos_err_t derive_example(uint8_t out[32])
+{
+    _Alignas(uint32_t) static const uint8_t path[] = {
+        0, 'S', 'L', 'I', 'P', '-', '0', '0', '2', '8',
+        0, 6,
+        2, '6', '0',
+        1, '2',
+        7, 'd', 'e', 'f', 'a', 'u', 'l', 't',
+        9, 'M', 'L', '-', 'D', 'S', 'A', '-', '4', '4',
+        1, '0',
+        4, 's', 'e', 'e', 'd'
+    };
+    return sys_hdkey_derive((HDKEY_derive_mode_t)0x80, CX_CURVE_NONE,
+                            (const uint32_t *)path, sizeof(path),
+                            out, 32, NULL, 0, NULL, 0);
+}
+```
+
+Check for a zero return value before using the output. The older
+`os_perso_derive_node_with_seed_key` syscall accepts the same mode and path,
+requires a 32-byte output buffer, and throws on failure. Existing
+`HDW_SLIP21` calls continue to treat the whole buffer as one label.
+
 ## Loading a library app (example: Bitcoin Testnet)
 
 Some apps call into another app at runtime (`os_lib_call`). Pass the dependency

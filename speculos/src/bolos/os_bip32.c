@@ -13,6 +13,7 @@
 #include "emulate.h"
 #include "environment.h"
 #include "launcher.h"
+#include "os_hdkey.h"
 
 #define BIP32_HARDEN_MASK      0x80000000
 #define BIP32_SECP_SEED_LENGTH 12
@@ -509,6 +510,15 @@ unsigned long sys_os_perso_derive_node_with_seed_key(
     unsigned int pathLength, unsigned char *privateKey, unsigned char *chain,
     unsigned char *seed_key, unsigned int seed_key_length)
 {
+  // Use the same byte-path validation and app permissions as hdkey_derive.
+  if (mode == HDW_SLIP28) {
+    if (sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP28, curve, path, pathLength,
+                         privateKey, 32, chain, 0, seed_key,
+                         seed_key_length) != 0) {
+      THROW(EXCEPTION);
+    }
+    return 0;
+  }
   return sys_os_perso_derive_node_with_seed_key_internal(
       mode, curve, path, pathLength, privateKey, chain, seed_key,
       seed_key_length, true);

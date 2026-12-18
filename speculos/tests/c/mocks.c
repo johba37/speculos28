@@ -45,10 +45,13 @@ unsigned long get_app_text_load_addr(void)
   return 0;
 }
 
+uint8_t *mock_derivation_path;
+size_t mock_derivation_path_len;
+
 unsigned long get_app_derivation_path(uint8_t **derivationPath)
 {
-  *derivationPath = NULL;
-  return 0;
+  *derivationPath = mock_derivation_path;
+  return mock_derivation_path_len;
 }
 
 void unload_running_app(bool UNUSED(unload_data))

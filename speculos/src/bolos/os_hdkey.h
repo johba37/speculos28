@@ -51,6 +51,7 @@ typedef enum HDKEY_derive_mode_e {
   HDKEY_DERIVE_MODE_ZIP32_SAPLING = 0x10u, // ZIP32 Sapling hardened derivation
   HDKEY_DERIVE_MODE_ZIP32_ORCHARD = 0x20u, // ZIP32 Orchard derivation
   HDKEY_DERIVE_MODE_ZIP32_REGISTERED = 0x40u, // ZIP32 registered derivation
+  HDKEY_DERIVE_MODE_SLIP28 = 0x80u,           // Experimental, Speculos only
 } HDKEY_derive_mode_t;
 
 /**********************
@@ -65,7 +66,8 @@ typedef enum HDKEY_derive_mode_e {
  * @param[in] curve Curve required by the derivation algorithm.
  * @param[in] path Pointer to the derivation path buffer. Each index is a 32-bit
  * value. path can be NULL
- * @param[in] path_len Path buffer length.
+ * @param[in] path_len Path buffer length. For SLIP28 this counts bytes, with
+ * a zero-prefixed tag, kind, count and length-prefixed labels (see usage).
  * @param[out] private_key Pointer to the private key buffer of length
  * private_key_len. private_key must not be NULL.
  * @param[in] private_key_len Private key buffer length.

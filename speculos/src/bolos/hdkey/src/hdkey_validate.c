@@ -41,27 +41,35 @@
  *  STATIC FUNCTIONS
  *********************/
 
+// SLIP28 is a hierarchy of SLIP21 labels, subject to SLIP21 permissions.
+static bool hdkey_uses_byte_path(uint32_t mode)
+{
+  return mode == HDW_SLIP21 || mode == HDKEY_DERIVE_MODE_SLIP28;
+}
+
 /**
  * @brief Validates mode, path format and registry integrity.
  * @param[in] mode Derivation mode.
  * @param[in] path Pointer to the path buffer.
+ * @param[in] path_len Path length in bytes for SLIP21 and SLIP28.
  * @return os_result_t
  * @retval OS_SUCCESS Success
  * @retval OS_ERR_BAD_PARAM Invalid parameter
  * @retval OS_ERR_BAD_FORMAT Invalid path format
  * @retval OS_ERR_INTEGRITY Integrity check failure
  */
-static os_result_t hdkey_validate_params(uint32_t mode, const uint32_t *path)
+static os_result_t hdkey_validate_params(uint32_t mode, const uint32_t *path,
+                                         size_t path_len)
 {
   os_result_t os_error = OS_ERR_BAD_PARAM;
 
-  if ((mode == HDW_SLIP21) && (path == NULL)) {
+  if (hdkey_uses_byte_path(mode) && (path == NULL || path_len == 0)) {
     os_error = OS_ERR_BAD_PARAM;
     goto end;
   }
 
-  // ensure the first BYTE of the prefix for SLIP21 is 0.
-  if ((mode == HDW_SLIP21) && (*(const char *)path != 0)) {
+  // The first SLIP21 label starts with a zero byte.
+  if (hdkey_uses_byte_path(mode) && (*(const char *)path != 0)) {
     os_error = OS_ERR_BAD_FORMAT;
     goto end;
   }
@@ -96,7 +104,7 @@ static os_result_t hdkey_validate_hardened(uint32_t mode, uint32_t app_idx,
 {
   os_result_t os_error = OS_ERR_BAD_PARAM;
 
-  if ((mode != HDW_SLIP21) && (app_idx != BOLOS_APP_IDX) &&
+  if (!hdkey_uses_byte_path(mode) && (app_idx != BOLOS_APP_IDX) &&
       (!(app_flags & APPLICATION_FLAG_DERIVE_MASTER))) {
     unsigned int i;
     for (i = 0; i < path_len; i++) {
@@ -151,6 +159,7 @@ static os_result_t hdkey_validate_curve(HDKEY_derive_mode_t mode,
   // Abort if not authorized to operate on this curve
   switch (mode) {
   case HDW_SLIP21:
+  case HDKEY_DERIVE_MODE_SLIP28:
     curve_mask = HDKEY_DERIVE_AUTH_SLIP21;
     os_error = OS_SUCCESS;
     goto end;
@@ -283,12 +292,13 @@ static os_result_t hdkey_validate_path(const HDKEY_params_t *params,
     goto end;
   }
 
-  // derive_path_length != 0
-  // if only the curve was specified, all paths are valid
+  // With no prefixes, retain the existing modes' mask-only behavior.
   if (derive_path_length == 1) {
-    path_valid = 1;
-    os_error = OS_SUCCESS;
-    goto end;
+    if (params->mode == HDKEY_DERIVE_MODE_SLIP28 &&
+        !(derive_path[0] & HDKEY_DERIVE_AUTH_SLIP21)) {
+      return OS_ERR_FORBIDDEN;
+    }
+    return OS_SUCCESS;
   }
 
   // Check app's value
@@ -301,7 +311,7 @@ static os_result_t hdkey_validate_path(const HDKEY_params_t *params,
   while ((check_offset < derive_path_length) && !path_valid) {
     uint8_t sub_path_length = derive_path[check_offset];
     uint8_t slip21_marker = ((sub_path_length & 0x80) != 0);
-    uint8_t slip21_request = (params->mode == HDW_SLIP21);
+    uint8_t slip21_request = hdkey_uses_byte_path(params->mode);
     uint8_t entry_size = slip21_marker ? 1 : 4;
     sub_path_length &= 0x7F;
 
@@ -359,8 +369,8 @@ os_result_t HDKEY_VALIDATE_secure_context(HDKEY_params_t *params)
     goto end;
   }
 
-  if ((os_error = hdkey_validate_params(params->mode, params->path)) !=
-      OS_SUCCESS) {
+  if ((os_error = hdkey_validate_params(params->mode, params->path,
+                                        params->path_len)) != OS_SUCCESS) {
     goto end;
   }
 
