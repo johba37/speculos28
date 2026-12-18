@@ -1,0 +1,687 @@
+diff --git a/docs/user/usage.md b/docs/user/usage.md
+index e8e004a..835a799 100644
+--- a/docs/user/usage.md
++++ b/docs/user/usage.md
+@@ -67,6 +67,62 @@ $ echo 'b0 01 00 00 00' \
+ 00000012
+ ```
+ 
++## Experimental SLIP-0028 derivation
++
++This build implements the [SLIP-0028 draft at 151c75c](https://github.com/satoshilabs/slips/blob/151c75c6389cad2ec5649fa6ff9a174ad7da7472/slip-0028.md).
++Mode `0x80` and the byte encoding below are local to Speculos. Keep calls behind
++a simulator-only build flag. The [Ledger SDK](https://github.com/LedgerHQ/ledger-secure-sdk/blob/master/include/os_hdkey.h)
++does not assign this mode to SLIP-0028.
++
++The simulator derives one 32-byte [SLIP-0021](https://github.com/satoshilabs/slips/blob/master/slip-0021.md)
++secret from its configured seed. For key generation, call once per input label
++and take the leading bytes required by the [SLIP-0027 registry](https://github.com/satoshilabs/slips/blob/master/slip-0027.md#scheme-registry).
++For example, ML-DSA-44 uses all 32 bytes of `seed`. SLH-DSA-SHAKE-128s uses
++the first 16 bytes each of `SK.seed`, `SK.prf` and `PK.seed`. The app chooses
++valid labels for the coin and scheme and performs key generation.
++
++Start the path with the ten bytes `\0SLIP-0028`, then one byte for the kind and
++one byte for the number of following labels. Encode each label as a one-byte
++length and 1–110 bytes of data. Only the purpose and the individual labels enter
++the derivation. Use distinct application and script labels to avoid collisions.
++
++| Kind | Labels after the purpose |
++| --- | --- |
++| 0 (account) | coin, account, script, scheme, key index, input |
++| 1 (UTXO) | coin, account, script, scheme, change, address index, input |
++| 2 (application) | coin, account, application, then any application-defined labels up to 255 labels total |
++
++Encode integers as decimal ASCII without leading zeros. Use the unhardened
++SLIP-0044 coin number and change `0` or `1`. Apps with derivation restrictions
++need SLIP-0021 permission and a matching byte prefix such as `\0SLIP-0028`.
++
++This example derives the ML-DSA-44 seed for coin 60, account 2 and key 0.
++The path length counts bytes. Pass no chain code or seed override.
++
++```c
++static bolos_err_t derive_example(uint8_t out[32])
++{
++    _Alignas(uint32_t) static const uint8_t path[] = {
++        0, 'S', 'L', 'I', 'P', '-', '0', '0', '2', '8',
++        0, 6,
++        2, '6', '0',
++        1, '2',
++        7, 'd', 'e', 'f', 'a', 'u', 'l', 't',
++        9, 'M', 'L', '-', 'D', 'S', 'A', '-', '4', '4',
++        1, '0',
++        4, 's', 'e', 'e', 'd'
++    };
++    return sys_hdkey_derive((HDKEY_derive_mode_t)0x80, CX_CURVE_NONE,
++                            (const uint32_t *)path, sizeof(path),
++                            out, 32, NULL, 0, NULL, 0);
++}
++```
++
++Check for a zero return value before using the output. The older
++`os_perso_derive_node_with_seed_key` syscall accepts the same mode and path,
++requires a 32-byte output buffer, and throws on failure. Existing
++`HDW_SLIP21` calls continue to treat the whole buffer as one label.
++
+ ## Loading a library app (example: Bitcoin Testnet)
+ 
+ Some apps call into another app at runtime (`os_lib_call`). Pass the dependency
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 3147e48..e9db23c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -68,6 +68,7 @@ add_library(emu
+         bolos/os_address_book.c
+         bolos/hdkey/src/hdkey.c
+         bolos/hdkey/src/hdkey_validate.c
++        bolos/hdkey/src/hdkey_slip28.c
+         bolos/hdkey/src/hdkey_zip32.c
+         bolos/hdkey/src/hdkey_bip32.c
+         bolos/hdkey/src/hdkey_bls12377.c
+diff --git a/src/bolos/hdkey/src/hdkey.c b/src/bolos/hdkey/src/hdkey.c
+index 98fc953..d60e672 100644
+--- a/src/bolos/hdkey/src/hdkey.c
++++ b/src/bolos/hdkey/src/hdkey.c
+@@ -9,6 +9,7 @@
+  *********************/
+ #include "hdkey.h"
+ #include "hdkey_bls12377.h"
++#include "hdkey_slip28.h"
+ #include "hdkey_validate.h"
+ #include "hdkey_zip32.h"
+ #include "os_hdkey.h"
+@@ -51,6 +52,9 @@ os_result_t HDKEY_derive(HDKEY_params_t *params)
+   }
+ 
+   switch (params->mode) {
++  case HDKEY_DERIVE_MODE_SLIP28:
++    os_error = HDKEY_SLIP28_derive(params);
++    break;
+   case HDKEY_DERIVE_MODE_BLS12377_ALEO:
+     os_error = HDKEY_BLS12377_derive(params);
+     break;
+diff --git a/src/bolos/hdkey/src/hdkey_validate.c b/src/bolos/hdkey/src/hdkey_validate.c
+index be6d933..695d8ef 100644
+--- a/src/bolos/hdkey/src/hdkey_validate.c
++++ b/src/bolos/hdkey/src/hdkey_validate.c
+@@ -41,27 +41,35 @@
+  *  STATIC FUNCTIONS
+  *********************/
+ 
++// SLIP28 is a hierarchy of SLIP21 labels, subject to SLIP21 permissions.
++static bool hdkey_uses_byte_path(uint32_t mode)
++{
++  return mode == HDW_SLIP21 || mode == HDKEY_DERIVE_MODE_SLIP28;
++}
++
+ /**
+  * @brief Validates mode, path format and registry integrity.
+  * @param[in] mode Derivation mode.
+  * @param[in] path Pointer to the path buffer.
++ * @param[in] path_len Path length in bytes for SLIP21 and SLIP28.
+  * @return os_result_t
+  * @retval OS_SUCCESS Success
+  * @retval OS_ERR_BAD_PARAM Invalid parameter
+  * @retval OS_ERR_BAD_FORMAT Invalid path format
+  * @retval OS_ERR_INTEGRITY Integrity check failure
+  */
+-static os_result_t hdkey_validate_params(uint32_t mode, const uint32_t *path)
++static os_result_t hdkey_validate_params(uint32_t mode, const uint32_t *path,
++                                         size_t path_len)
+ {
+   os_result_t os_error = OS_ERR_BAD_PARAM;
+ 
+-  if ((mode == HDW_SLIP21) && (path == NULL)) {
++  if (hdkey_uses_byte_path(mode) && (path == NULL || path_len == 0)) {
+     os_error = OS_ERR_BAD_PARAM;
+     goto end;
+   }
+ 
+-  // ensure the first BYTE of the prefix for SLIP21 is 0.
+-  if ((mode == HDW_SLIP21) && (*(const char *)path != 0)) {
++  // The first SLIP21 label starts with a zero byte.
++  if (hdkey_uses_byte_path(mode) && (*(const char *)path != 0)) {
+     os_error = OS_ERR_BAD_FORMAT;
+     goto end;
+   }
+@@ -96,7 +104,7 @@ static os_result_t hdkey_validate_hardened(uint32_t mode, uint32_t app_idx,
+ {
+   os_result_t os_error = OS_ERR_BAD_PARAM;
+ 
+-  if ((mode != HDW_SLIP21) && (app_idx != BOLOS_APP_IDX) &&
++  if (!hdkey_uses_byte_path(mode) && (app_idx != BOLOS_APP_IDX) &&
+       (!(app_flags & APPLICATION_FLAG_DERIVE_MASTER))) {
+     unsigned int i;
+     for (i = 0; i < path_len; i++) {
+@@ -151,6 +159,7 @@ static os_result_t hdkey_validate_curve(HDKEY_derive_mode_t mode,
+   // Abort if not authorized to operate on this curve
+   switch (mode) {
+   case HDW_SLIP21:
++  case HDKEY_DERIVE_MODE_SLIP28:
+     curve_mask = HDKEY_DERIVE_AUTH_SLIP21;
+     os_error = OS_SUCCESS;
+     goto end;
+@@ -283,12 +292,13 @@ static os_result_t hdkey_validate_path(const HDKEY_params_t *params,
+     goto end;
+   }
+ 
+-  // derive_path_length != 0
+-  // if only the curve was specified, all paths are valid
++  // With no prefixes, retain the existing modes' mask-only behavior.
+   if (derive_path_length == 1) {
+-    path_valid = 1;
+-    os_error = OS_SUCCESS;
+-    goto end;
++    if (params->mode == HDKEY_DERIVE_MODE_SLIP28 &&
++        !(derive_path[0] & HDKEY_DERIVE_AUTH_SLIP21)) {
++      return OS_ERR_FORBIDDEN;
++    }
++    return OS_SUCCESS;
+   }
+ 
+   // Check app's value
+@@ -301,7 +311,7 @@ static os_result_t hdkey_validate_path(const HDKEY_params_t *params,
+   while ((check_offset < derive_path_length) && !path_valid) {
+     uint8_t sub_path_length = derive_path[check_offset];
+     uint8_t slip21_marker = ((sub_path_length & 0x80) != 0);
+-    uint8_t slip21_request = (params->mode == HDW_SLIP21);
++    uint8_t slip21_request = hdkey_uses_byte_path(params->mode);
+     uint8_t entry_size = slip21_marker ? 1 : 4;
+     sub_path_length &= 0x7F;
+ 
+@@ -359,8 +369,8 @@ os_result_t HDKEY_VALIDATE_secure_context(HDKEY_params_t *params)
+     goto end;
+   }
+ 
+-  if ((os_error = hdkey_validate_params(params->mode, params->path)) !=
+-      OS_SUCCESS) {
++  if ((os_error = hdkey_validate_params(params->mode, params->path,
++                                        params->path_len)) != OS_SUCCESS) {
+     goto end;
+   }
+ 
+diff --git a/src/bolos/os_bip32.c b/src/bolos/os_bip32.c
+index 9909c4f..5a7736a 100644
+--- a/src/bolos/os_bip32.c
++++ b/src/bolos/os_bip32.c
+@@ -13,6 +13,7 @@
+ #include "emulate.h"
+ #include "environment.h"
+ #include "launcher.h"
++#include "os_hdkey.h"
+ 
+ #define BIP32_HARDEN_MASK      0x80000000
+ #define BIP32_SECP_SEED_LENGTH 12
+@@ -509,6 +510,15 @@ unsigned long sys_os_perso_derive_node_with_seed_key(
+     unsigned int pathLength, unsigned char *privateKey, unsigned char *chain,
+     unsigned char *seed_key, unsigned int seed_key_length)
+ {
++  // Use the same byte-path validation and app permissions as hdkey_derive.
++  if (mode == HDW_SLIP28) {
++    if (sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP28, curve, path, pathLength,
++                         privateKey, 32, chain, 0, seed_key,
++                         seed_key_length) != 0) {
++      THROW(EXCEPTION);
++    }
++    return 0;
++  }
+   return sys_os_perso_derive_node_with_seed_key_internal(
+       mode, curve, path, pathLength, privateKey, chain, seed_key,
+       seed_key_length, true);
+diff --git a/src/bolos/os_bip32.h b/src/bolos/os_bip32.h
+index 529714d..d09025c 100644
+--- a/src/bolos/os_bip32.h
++++ b/src/bolos/os_bip32.h
+@@ -8,6 +8,7 @@
+ #define HDW_NORMAL         0
+ #define HDW_ED25519_SLIP10 1
+ #define HDW_SLIP21         2
++#define HDW_SLIP28         0x80u // Experimental, Speculos only
+ 
+ #define BIP32_SECP_SEED_LENGTH 12
+ #define BIP32_NIST_SEED_LENGTH 14
+diff --git a/src/bolos/os_hdkey.h b/src/bolos/os_hdkey.h
+index 2c36229..17a97a5 100644
+--- a/src/bolos/os_hdkey.h
++++ b/src/bolos/os_hdkey.h
+@@ -51,6 +51,7 @@ typedef enum HDKEY_derive_mode_e {
+   HDKEY_DERIVE_MODE_ZIP32_SAPLING = 0x10u, // ZIP32 Sapling hardened derivation
+   HDKEY_DERIVE_MODE_ZIP32_ORCHARD = 0x20u, // ZIP32 Orchard derivation
+   HDKEY_DERIVE_MODE_ZIP32_REGISTERED = 0x40u, // ZIP32 registered derivation
++  HDKEY_DERIVE_MODE_SLIP28 = 0x80u,           // Experimental, Speculos only
+ } HDKEY_derive_mode_t;
+ 
+ /**********************
+@@ -65,7 +66,8 @@ typedef enum HDKEY_derive_mode_e {
+  * @param[in] curve Curve required by the derivation algorithm.
+  * @param[in] path Pointer to the derivation path buffer. Each index is a 32-bit
+  * value. path can be NULL
+- * @param[in] path_len Path buffer length.
++ * @param[in] path_len Path buffer length. For SLIP28 this counts bytes, with
++ * a zero-prefixed tag, kind, count and length-prefixed labels (see usage).
+  * @param[out] private_key Pointer to the private key buffer of length
+  * private_key_len. private_key must not be NULL.
+  * @param[in] private_key_len Private key buffer length.
+diff --git a/tests/c/mocks.c b/tests/c/mocks.c
+index 717c995..d4102c9 100644
+--- a/tests/c/mocks.c
++++ b/tests/c/mocks.c
+@@ -45,10 +45,13 @@ unsigned long get_app_text_load_addr(void)
+   return 0;
+ }
+ 
++uint8_t *mock_derivation_path;
++size_t mock_derivation_path_len;
++
+ unsigned long get_app_derivation_path(uint8_t **derivationPath)
+ {
+-  *derivationPath = NULL;
+-  return 0;
++  *derivationPath = mock_derivation_path;
++  return mock_derivation_path_len;
+ }
+ 
+ void unload_running_app(bool UNUSED(unload_data))
+diff --git a/tests/c/syscalls/CMakeLists.txt b/tests/c/syscalls/CMakeLists.txt
+index 8be627c..6d2b782 100644
+--- a/tests/c/syscalls/CMakeLists.txt
++++ b/tests/c/syscalls/CMakeLists.txt
+@@ -22,11 +22,12 @@ add_executable(test_syscall_ripemd test_ripemd.c ../utils.c ../mocks.c)
+ add_executable(test_syscall_sha2 test_sha2.c nist_cavp.c ../utils.c ../mocks.c)
+ add_executable(test_syscall_sha3 test_sha3.c nist_cavp.c ../utils.c ../mocks.c)
+ add_executable(test_syscall_slip21 test_slip21.c ../mocks.c)
++add_executable(test_syscall_slip28 test_slip28.c ../utils.c ../mocks.c)
+ add_executable(test_syscall_hdkey test_hdkey.c ../mocks.c)
+ add_executable(test_syscall_nvm test_nvm.c)
+ 
+ add_test(NAME hello COMMAND qemu-arm-static hello WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+ foreach(target aes bip32 blake2 bls bn crc16 ec ecpoint ecdh ecdsa eddsa endorsement hmac
+-               math nvm os_global_pin_is_validated rfc6979 ripemd sha2 sha3 slip21 eip2333 hdkey)
++               math nvm os_global_pin_is_validated rfc6979 ripemd sha2 sha3 slip21 slip28 eip2333 hdkey)
+   add_test(NAME test_syscall_${target} COMMAND qemu-arm-static test_syscall_${target} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+ endforeach()
+diff --git a/src/bolos/hdkey/include/hdkey_slip28.h b/src/bolos/hdkey/include/hdkey_slip28.h
+new file mode 100644
+index 0000000..e4b405a
+--- /dev/null
++++ b/src/bolos/hdkey/include/hdkey_slip28.h
+@@ -0,0 +1,6 @@
++#pragma once
++
++#include "hdkey.h"
++
++// Return the 32-byte SLIP21 Key(N) at a validated SLIP28 path.
++os_result_t HDKEY_SLIP28_derive(const HDKEY_params_t *params);
+diff --git a/src/bolos/hdkey/src/hdkey_slip28.c b/src/bolos/hdkey/src/hdkey_slip28.c
+new file mode 100644
+index 0000000..b05f449
+--- /dev/null
++++ b/src/bolos/hdkey/src/hdkey_slip28.c
+@@ -0,0 +1,138 @@
++/**
++ * @file hdkey_slip28.c
++ * @brief Derivation of SLIP-0027 inputs and application secrets under
++ * SLIP-0028. https://github.com/satoshilabs/slips/pull/2136
++ */
++
++#define _SDK_2_0_
++
++#include "hdkey_slip28.h"
++#include "environment.h"
++#include "os_bip32.h"
++#include <string.h>
++
++#define MAX_LABEL_LEN 110u
++#define KEY_LEN       (CX_SHA512_SIZE / 2)
++
++static const uint8_t purpose[] = "\0SLIP-0028";
++#define PURPOSE_LEN (sizeof(purpose) - 1)
++
++enum path_kind { ACCOUNT = 0, UTXO = 1, APPLICATION = 2 };
++
++static bool is_decimal(const uint8_t *label, size_t len)
++{
++  if (len > 1 && label[0] == '0') {
++    return false;
++  }
++  for (size_t i = 0; i < len; i++) {
++    if (label[i] < '0' || label[i] > '9') {
++      return false;
++    }
++  }
++  return true;
++}
++
++static bool valid_label(uint8_t kind, size_t level, const uint8_t *label,
++                        size_t len)
++{
++  if (level == 0) {
++    // A SLIP44 coin type without the hardening bit.
++    return is_decimal(label, len) &&
++           (len < 10 || (len == 10 && memcmp(label, "2147483647", 10) <= 0));
++  }
++  if (level == 1 || (kind == ACCOUNT && level == 4) ||
++      (kind == UTXO && level == 5)) {
++    return is_decimal(label, len); // account, key index or address index
++  }
++  if (kind == UTXO && level == 4) {
++    return len == 1 && (label[0] == '0' || label[0] == '1');
++  }
++  // Script, scheme, input and application labels are supplied by the app.
++  return true;
++}
++
++// The count prevents a truncated path from silently selecting another key.
++// All current SLIP27 registry entries use a single input label.
++static bool valid_header(const uint8_t *path, size_t len)
++{
++  if (path == NULL || len < PURPOSE_LEN + 2 ||
++      memcmp(path, purpose, PURPOSE_LEN) != 0) {
++    return false;
++  }
++  const uint8_t kind = path[PURPOSE_LEN];
++  const uint8_t count = path[PURPOSE_LEN + 1];
++  return (kind == ACCOUNT && count == 6) || (kind == UTXO && count == 7) ||
++         (kind == APPLICATION && count >= 3);
++}
++
++// Keep the HMAC state local so the last parent's derivation key can be erased.
++static bool hmac_sha512(const uint8_t *key, size_t key_len, const uint8_t *data,
++                        size_t len, uint8_t *node)
++{
++  cx_hmac_ctx ctx;
++  size_t out_len = CX_SHA512_SIZE;
++  bool ok = spec_cx_hmac_init(&ctx, CX_SHA512, key, key_len) &&
++            spec_cx_hmac_update(&ctx, data, len) &&
++            spec_cx_hmac_final(&ctx, node, &out_len) &&
++            out_len == CX_SHA512_SIZE;
++  explicit_bzero(&ctx, sizeof(ctx));
++  return ok;
++}
++
++os_result_t HDKEY_SLIP28_derive(const HDKEY_params_t *params)
++{
++  if (params == NULL || params->private_key == NULL || params->chain != NULL ||
++      params->chain_len != 0 || params->seed_key != NULL ||
++      params->seed_key_len != 0) {
++    return OS_ERR_BAD_PARAM;
++  }
++  if (params->private_key_len < KEY_LEN) {
++    return OS_ERR_SHORT_BUFFER;
++  }
++  const uint8_t *path = (const uint8_t *)params->path;
++  if (!valid_header(path, params->path_len)) {
++    return OS_ERR_BAD_FORMAT;
++  }
++
++  uint8_t seed[MAX_SEED_SIZE];
++  uint8_t node[CX_SHA512_SIZE];
++  uint8_t message[1 + MAX_LABEL_LEN] = { 0 };
++  os_result_t result = OS_ERR_CRYPTO_INTERNAL;
++  size_t seed_len = env_get_seed(seed, sizeof(seed));
++  if (seed_len == 0 ||
++      !hmac_sha512(SLIP21_SEED, SLIP21_SEED_LENGTH, seed, seed_len, node) ||
++      !hmac_sha512(node, KEY_LEN, purpose, PURPOSE_LEN, node)) {
++    goto end;
++  }
++
++  // SLIP21 hashes zero-prefixed labels. Omit the transport framing.
++  size_t offset = PURPOSE_LEN + 2;
++  for (size_t i = 0; i < path[PURPOSE_LEN + 1]; i++) {
++    if (offset == params->path_len) {
++      result = OS_ERR_BAD_FORMAT;
++      goto end;
++    }
++    size_t len = path[offset++];
++    if (len == 0 || len > MAX_LABEL_LEN || len > params->path_len - offset ||
++        !valid_label(path[PURPOSE_LEN], i, path + offset, len)) {
++      result = OS_ERR_BAD_FORMAT;
++      goto end;
++    }
++    memcpy(message + 1, path + offset, len);
++    if (!hmac_sha512(node, KEY_LEN, message, 1 + len, node)) {
++      goto end;
++    }
++    offset += len;
++  }
++  if (offset != params->path_len) {
++    result = OS_ERR_BAD_FORMAT;
++    goto end;
++  }
++  memcpy(params->private_key, node + KEY_LEN, KEY_LEN);
++  result = OS_SUCCESS;
++
++end:
++  explicit_bzero(seed, sizeof(seed));
++  explicit_bzero(node, sizeof(node));
++  return result;
++}
+diff --git a/tests/c/syscalls/test_slip28.c b/tests/c/syscalls/test_slip28.c
+new file mode 100644
+index 0000000..3de6945
+--- /dev/null
++++ b/tests/c/syscalls/test_slip28.c
+@@ -0,0 +1,224 @@
++#define _SDK_2_0_
++
++#include <setjmp.h>
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <cmocka.h>
++
++#include "../utils.h"
++#include "appflags.h"
++#include "bolos/os_bip32.h"
++#include "bolos/os_hdkey.h"
++#include "emulate.h"
++#include "environment.h"
++
++extern uint8_t *mock_derivation_path;
++extern size_t mock_derivation_path_len;
++
++enum { ACCOUNT, UTXO, APPLICATION };
++
++typedef struct {
++  uint8_t kind;
++  const char *labels[8];
++} test_path_t;
++
++static const test_path_t account = {
++  ACCOUNT, { "60", "2", "default", "ML-DSA-44", "0", "seed" }
++};
++
++typedef struct {
++  _Alignas(uint32_t) uint8_t bytes[256];
++  size_t len;
++} encoded_path_t;
++
++static encoded_path_t encode(test_path_t path)
++{
++  encoded_path_t encoded = { .bytes = "\0SLIP-0028", .len = 10 };
++  encoded.bytes[encoded.len++] = path.kind;
++  size_t count_offset = encoded.len++;
++  for (size_t i = 0; i < ARRAY_SIZE(path.labels) && path.labels[i]; i++) {
++    size_t len = strlen(path.labels[i]);
++    assert_true(encoded.len + 1 + len <= sizeof(encoded.bytes));
++    encoded.bytes[count_offset]++;
++    encoded.bytes[encoded.len++] = len;
++    memcpy(encoded.bytes + encoded.len, path.labels[i], len);
++    encoded.len += len;
++  }
++  return encoded;
++}
++
++static int setup(void **state)
++{
++  (void)state;
++  // BIP39 "all" twelve times, as in the SLIP21 and SLIP27 test vectors.
++  assert_int_equal(
++      setenv("SPECULOS_SEED",
++             "c76c4ac4f4e4a00d6b274d5c39c700bb4a7ddc04fbc6f78e85ca75007b5b495f"
++             "74a9043eeb77bdd53aa6fc3a0e31462270316fa04b8c19114c8798706cd02ac8",
++             1),
++      0);
++  init_environment();
++  app_flags = 0;
++  return 0;
++}
++
++static bolos_err_t derive(const uint32_t *path, size_t len, uint8_t *out,
++                          size_t out_len)
++{
++  return sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP28, CX_CURVE_NONE, path, len,
++                          out, out_len, NULL, 0, NULL, 0);
++}
++
++static void test_vectors(void **state)
++{
++  (void)state;
++  // Generated with key(node_at([...])) from satoshilabs/slips
++  // slip-0027/testvectors.py, substituting SLIP28 paths (draft 151c75c).
++  // Compare the entire leaf, including the bytes after short SLIP27 inputs.
++  static const struct {
++    test_path_t path;
++    const char *expected;
++  } vectors[] = {
++    { { ACCOUNT, { "60", "2", "default", "ML-DSA-44", "0", "seed" } },
++      "cd21ef7d2532f9c4124b0b9f1ef9fae046167726d9dbb31e5280f2909b509bd4" },
++    { { UTXO,
++        { "0", "2", "p2mr", "SLH-DSA-SHAKE-128s", "1", "14", "SK.seed" } },
++      "ee2d9b79e554b1e63e4a25a12f9bc8e841c8381bffbe742661067df7fe85e9f0" },
++    { { UTXO,
++        { "0", "2", "p2mr", "SLH-DSA-SHAKE-128s", "0", "14", "SK.seed" } },
++      "5443f8b67cf84ff8c40ee9795131711ef1c8b0cec9ef21628db18934c316ac41" },
++    { { ACCOUNT, { "1815", "0", "default", "ML-KEM-768", "2147483648", "d" } },
++      "22119731d47200ebf6e4412efe78f96eea46d2fa308bce63973547dde1c344f8" },
++    { { ACCOUNT, { "1815", "0", "default", "ML-KEM-768", "2147483648", "z" } },
++      "a224b13fb219607bf23d918530b4ad815d1dc235a939795f46bc99967c12c922" },
++    { { APPLICATION, { "60", "2", "ExampleApp", "view", "0" } },
++      "fe7682c519fdc08241b9c803a397745c723b67c1e7eaaae037f5045a17a358b0" },
++  };
++
++  for (size_t i = 0; i < ARRAY_SIZE(vectors); ++i) {
++    encoded_path_t encoded = encode(vectors[i].path);
++    const uint32_t *path = (const uint32_t *)encoded.bytes;
++    uint8_t key[33];
++    uint8_t expected[32];
++    assert_int_equal(
++        hexstr2bin(vectors[i].expected, expected, sizeof(expected)), 32);
++    memset(key, 0xa5, sizeof(key));
++    assert_int_equal(derive(path, encoded.len, key, sizeof(key)), 0);
++    assert_memory_equal(key, expected, 32);
++    assert_int_equal(key[32], 0xa5);
++
++    memset(key, 0, sizeof(key));
++    assert_int_equal(
++        sys_os_perso_derive_node_with_seed_key(HDW_SLIP28, CX_CURVE_NONE, path,
++                                               encoded.len, key, NULL, NULL, 0),
++        0);
++    assert_memory_equal(key, expected, 32);
++    assert_int_equal(key[32], 0);
++  }
++}
++
++static void test_invalid_paths(void **state)
++{
++  (void)state;
++  const uint8_t untouched[32] = { 0 };
++  uint8_t key[32] = { 0 };
++  static const test_path_t invalid[] = {
++    { ACCOUNT, { "2147483648", "0", "s", "m", "0", "seed" } },
++    { ACCOUNT, { "0", "01", "s", "m", "0", "seed" } },
++    { ACCOUNT, { "0", "1", "s", "m", "00", "seed" } },
++    { ACCOUNT, { "0", "1", "s", "m", "-", "seed" } },
++    { ACCOUNT, { "0", "1", "s", "m", "0", "" } },
++    { ACCOUNT, { "0", "1", "s", "m", "0" } },
++    { UTXO, { "0", "1", "s", "m", "2", "14", "seed" } },
++    { UTXO, { "0", "1", "s", "m", "0", "14" } },
++    { APPLICATION, { "60", "0" } },
++    { 3, { "0", "1", "s", "m", "0", "seed" } },
++  };
++  for (size_t i = 0; i < ARRAY_SIZE(invalid); ++i) {
++    encoded_path_t bad = encode(invalid[i]);
++    assert_int_equal(derive((const uint32_t *)bad.bytes, bad.len, key, 32),
++                     0x4210);
++    assert_memory_equal(key, untouched, 32);
++  }
++
++  encoded_path_t valid = encode(account);
++  const uint32_t *path = (const uint32_t *)valid.bytes;
++  for (size_t len = 1; len < valid.len; ++len) {
++    assert_int_equal(derive(path, len, key, 32), 0x4210);
++  }
++  assert_int_equal(derive(NULL, 0, key, 32), 0x420e);
++  assert_int_equal(derive(path, 0, key, 32), 0x420e);
++  assert_int_equal(derive(path, valid.len, key, 31), 0x4212);
++  assert_int_equal(derive(path, valid.len + 1, key, 32), 0x4210);
++  uint8_t extra[32] = { 0 };
++  assert_int_equal(sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP28, CX_CURVE_NONE,
++                                    path, valid.len, key, 32, extra, 32, NULL,
++                                    0),
++                   0x420e);
++  assert_int_equal(sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP28, CX_CURVE_NONE,
++                                    path, valid.len, key, 32, NULL, 0, extra,
++                                    32),
++                   0x420e);
++  valid.bytes[9] = '7';
++  assert_int_equal(derive(path, valid.len, key, 32), 0x4210);
++  assert_memory_equal(key, untouched, 32);
++}
++
++static void test_label_length(void **state)
++{
++  (void)state;
++  char script[112];
++  test_path_t request = account;
++  request.labels[2] = script;
++  memset(script, 'a', 111);
++  script[111] = 0;
++  uint8_t key[32], expected[32];
++  encoded_path_t path = encode(request);
++  assert_int_equal(derive((const uint32_t *)path.bytes, path.len, key, 32),
++                   0x4210);
++  script[110] = 0;
++  path = encode(request);
++  hexstr2bin("f892930e3299bf13cad6afec2fe1b02c8b944c00dd606d389a8f51b1724f1a70",
++             expected, 32);
++  assert_int_equal(derive((const uint32_t *)path.bytes, path.len, key, 32), 0);
++  assert_memory_equal(key, expected, 32);
++}
++
++static void test_app_permissions(void **state)
++{
++  (void)state;
++  uint8_t permissions[] = "\x08\x8a\0SLIP-0028";
++  encoded_path_t valid = encode(account);
++  const uint32_t *path = (const uint32_t *)valid.bytes;
++  uint8_t key[32] = { 0 };
++  const uint8_t untouched[32] = { 0 };
++  mock_derivation_path = permissions;
++  mock_derivation_path_len = sizeof(permissions) - 1;
++  permissions[0] = HDKEY_DERIVE_AUTH_ED25519;
++  assert_int_equal(derive(path, valid.len, key, 32), 0x4215);
++  mock_derivation_path_len = 1;
++  assert_int_equal(derive(path, valid.len, key, 32), 0x4215);
++  mock_derivation_path_len = sizeof(permissions) - 1;
++  permissions[0] = HDKEY_DERIVE_AUTH_SLIP21;
++  permissions[11] = '7';
++  assert_int_equal(derive(path, valid.len, key, 32), 0x4215);
++  assert_memory_equal(key, untouched, 32);
++  permissions[11] = '8';
++  assert_int_equal(derive(path, valid.len, key, 32), 0);
++  mock_derivation_path = NULL;
++  mock_derivation_path_len = 0;
++}
++
++int main(void)
++{
++  const struct CMUnitTest tests[] = {
++    cmocka_unit_test(test_vectors),
++    cmocka_unit_test(test_invalid_paths),
++    cmocka_unit_test(test_label_length),
++    cmocka_unit_test(test_app_permissions),
++  };
++  return cmocka_run_group_tests(tests, setup, NULL);
++}

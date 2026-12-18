@@ -1,0 +1,5 @@
+/dist/
+/SHA256SUMS
+/.venv/
+__pycache__/
+*.pyc
