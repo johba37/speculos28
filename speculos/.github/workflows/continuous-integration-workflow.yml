@@ -1,0 +1,202 @@
+name: Continuous Integration & Deployment
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - '*'
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+# Cancel previous runs on this reference
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_builder_image:
+    name: Build speculos-builder image
+    runs-on: ubuntu-latest
+    steps:
+    - name: Clone
+      uses: actions/checkout@v7
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Build speculos-builder locally
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: Dockerfiles/build.Dockerfile
+        push: false
+        load: true
+        tags: speculos-builder:local
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+    - name: Export image as artifact
+      run: docker save speculos-builder:local > /tmp/speculos-builder-image.tar
+    - name: Upload image artifact
+      uses: actions/upload-artifact@v6
+      with:
+        name: speculos-builder-image
+        path: /tmp/speculos-builder-image.tar
+        retention-days: 1
+
+  build_speculos_image:
+    name: Build speculos image
+    needs: build_builder_image
+    runs-on: ubuntu-latest
+    steps:
+    - name: Clone
+      uses: actions/checkout@v7
+    - name: Download builder image artifact
+      uses: actions/download-artifact@v7
+      with:
+        name: speculos-builder-image
+        path: /tmp
+    - name: Load builder image
+      run: docker load -i /tmp/speculos-builder-image.tar
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      with:
+        driver: docker
+    - name: Build speculos image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: Dockerfiles/Dockerfile
+        push: false
+        build-args: BUILDER_IMAGE=speculos-builder:local
+
+  coverage:
+    name: Code coverage
+    needs: build_builder_image
+    runs-on: ubuntu-latest
+    steps:
+    - name: Clone
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Download builder image artifact
+      uses: actions/download-artifact@v7
+      with:
+        name: speculos-builder-image
+        path: /tmp
+    - name: Load builder image
+      run: docker load -i /tmp/speculos-builder-image.tar
+    - name: Build with code coverage instrumentation
+      env:
+        CTEST_OUTPUT_ON_FAILURE: 1
+        RNG_SEED: 0
+      run: |
+        docker run --rm \
+          -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+          -w "$GITHUB_WORKSPACE" \
+          -e CTEST_OUTPUT_ON_FAILURE \
+          -e RNG_SEED=0 \
+          speculos-builder:local \
+          sh -c "
+            git config --global --add safe.directory $GITHUB_WORKSPACE &&
+            cmake -Bbuild -H. -DPRECOMPILED_DEPENDENCIES_DIR=/install -DWITH_VNC=1 -DCODE_COVERAGE=ON &&
+            make -C build clean &&
+            make -C build &&
+            make -C build test &&
+            pip install pytest-cov &&
+            pip install . &&
+            PYTHONPATH=. pytest --cov=speculos --cov-report=xml
+          "
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v4
+      env:
+        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      with:
+        name: codecov-speculos
+
+  build:
+    name: Clone, build, test
+    needs: build_builder_image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ['3.11', '3.12', '3.13']
+
+    steps:
+    - name: Clone
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Download builder image artifact
+      uses: actions/download-artifact@v7
+      with:
+        name: speculos-builder-image
+        path: /tmp
+    - name: Load builder image
+      run: docker load -i /tmp/speculos-builder-image.tar
+    - name: Setup Python version
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ matrix.python_version }}
+    - name: Upgrade pip
+      run: python -m pip install --upgrade pip
+    - name: Build and test
+      run: |
+        PYTHON_PATH=$(which python)
+        PYTHON_DIR=$(dirname $(dirname $PYTHON_PATH))
+        docker run --rm \
+          -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+          -v "$PYTHON_DIR:$PYTHON_DIR" \
+          -w "$GITHUB_WORKSPACE" \
+          -e CTEST_OUTPUT_ON_FAILURE=1 \
+          speculos-builder:local \
+          sh -c "
+            git config --global --add safe.directory $GITHUB_WORKSPACE &&
+            cmake -Bbuild -H. -DPRECOMPILED_DEPENDENCIES_DIR=/install -DWITH_VNC=1 &&
+            make -C build &&
+            $PYTHON_PATH -m pip install pytest &&
+            $PYTHON_PATH -m pip install . &&
+            make -C build/ test &&
+            $PYTHON_PATH -m pytest
+          "
+
+  deploy:
+    name: Build and deploy speculos package
+    needs: build
+    uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_pypi_deployment.yml@v1
+    with:
+      package_name: speculos
+      release: ${{ startsWith(github.ref, 'refs/tags/') }}
+      publish: ${{ startsWith(github.ref, 'refs/tags/') }}
+      docker_image_artifact: speculos-builder-image
+      workspace_mark_safe: true
+
+  package_and_test_docker:
+    name: Build and test the Speculos docker
+    uses: ./.github/workflows/reusable_ragger_tests_latest_speculos.yml
+    with:
+      app_repository: LedgerHQ/app-boilerplate
+      app_branch_name: master
+
+  package_and_test_docker_rust:
+    name: Build and test the Speculos docker with a Rust app
+    uses: ./.github/workflows/reusable_ragger_tests_latest_speculos.yml
+    with:
+      app_repository: LedgerHQ/app-boilerplate-rust
+      app_branch_name: main
+
+  package_and_test_docker_libcall:
+    name: Build and test the Speculos docker with a libcall (swap)
+    uses: ./.github/workflows/reusable_ragger_tests_latest_speculos.yml
+    permissions:
+      contents: read
+      actions: write        # Needed for upload-artifact
+      pull-requests: write  # Needed by reusable_build.yml
+      packages: read        # Needed to pull the app-builder image
+    with:
+      app_repository: LedgerHQ/app-boilerplate
+      app_branch_name: master
+      artifact_prefix: libcall-
+      run_for_devices: '["nanox"]'
+      test_filter: swap_valid_1
+      swap: true
