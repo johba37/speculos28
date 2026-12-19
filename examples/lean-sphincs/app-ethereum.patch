@@ -1,0 +1,78 @@
+diff --git a/Makefile b/Makefile
+index 8f85255..d1dc0cc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,14 @@ DEFINES += IS_NOT_A_PLUGIN
+ # `CURVE_APP_LOAD_PARAMS = <curve1> <curve2>`
+ CURVE_APP_LOAD_PARAMS += secp256k1
+
++# Simulator-only leanSPHINCS experiment.
++ifeq ($(SPECULOS_LEANSPHINCS),1)
++    DEFINES += SPECULOS_LEANSPHINCS SPECULOS_SLIP28_PREVIEW DEBUG_OS_STACK_CONSUMPTION=1
++    CURVE_APP_LOAD_PARAMS += ed25519 slip21
++    PATH_APP_LOAD_PARAMS += "44'/1272979177'"
++    PATH_SLIP21_APP_LOAD_PARAMS = "SLIP-0028"
++endif
++
+ # Application allowed derivation paths.
+ # You should request a specific path for your app.
+ # This serve as an isolation mechanism.
+diff --git a/src/app_context.c b/src/app_context.c
+index 9f0f71e..8f92136 100644
+--- a/src/app_context.c
++++ b/src/app_context.c
+@@ -2,6 +2,9 @@
+ #include <string.h>
+
+ #include "shared_context.h"
++#ifdef SPECULOS_LEANSPHINCS
++#include "lean_keygen.h"
++#endif
+ #ifdef HAVE_EIP712_V1
+ #include "eip712_v1_context.h"  // eip712_v1_context_deinit
+ #endif                          // HAVE_EIP712_V1
+@@ -48,6 +51,9 @@
+ // copy_transaction_parameters() has already staged the values promised by the Exchange app
+ // in there before app_init() runs.
+ void reset_app_context_ex(bool scrub_strings) {
++#ifdef SPECULOS_LEANSPHINCS
++    lean_reset();
++#endif
+     // Every reset reachable during a swap session is an error path: main.c's error
+     // branch, report_finalize_error() and the plugin UI failure. None of them may leave
+     // the session alive with its guards cleared, so the session ends here instead.
+diff --git a/src/handle_apdu.c b/src/handle_apdu.c
+index c04e9e5..989ce2b 100644
+--- a/src/handle_apdu.c
++++ b/src/handle_apdu.c
+@@ -30,6 +30,10 @@
+ #include "withdrawal_index.h"
+ #endif
+
++#ifdef SPECULOS_LEANSPHINCS
++#include "lean_keygen.h"
++#endif
++
+ uint16_t handleApdu(command_t *cmd, uint32_t *tx) {
+     uint16_t sw = SWO_NO_RESPONSE;
+
+@@ -37,7 +41,19 @@ uint16_t handleApdu(command_t *cmd, uint32_t *tx) {
+         return SWO_INVALID_CLA;
+     }
+
++#ifdef SPECULOS_LEANSPHINCS
++    if (lean_reviewing()) return SWO_CONDITIONS_NOT_SATISFIED;
++    if (cmd->ins != 0xFB) lean_reset();
++#endif
+     switch (cmd->ins) {
++#ifdef SPECULOS_LEANSPHINCS
++        case 0xFA:
++        case 0xFB:
++        case 0xFC:
++            return handle_lean_transfer(cmd, tx);
++        case 0xFD:
++            return handle_lean_public_key(cmd, tx);
++#endif
+         // Key derivation and app configuration
+         case INS_GET_PUBLIC_KEY:
+             forget_known_assets();

@@ -43,6 +43,10 @@ Use `--model flex`, `--model apex_p`, `--model nanox` or `--model nanosp` to cha
 - [Inspect the ARM probe](slip28-preview/probe.c) or the [derivation code](speculos/src/bolos/hdkey/src/hdkey_slip28.c). Each call returns a 32-byte secret. Labels are limited to 110 bytes.
 - [Review the byte encoding](speculos/docs/user/usage.md#experimental-slip-0028-derivation) for account, UTXO and application paths. The preview does not manage stateful signatures.
 
+## leanSPHINCS experiment
+
+[Generate a leanSPHINCS key and sign a test transfer in the simulated Ethereum app](examples/lean-sphincs/README.md). This separate source example uses the Preview 2 wheel on Nano X, Nano S+ and Stax. It supports the upstream wallet path and experimental SLIP-0028 labels. The test checks signatures against the upstream Python signer and EVM verifier offline. Use public fixtures only.
+
 ## Source and build
 
 The [speculos](speculos/) directory contains [LedgerHQ/speculos at 7c7b4e1](https://github.com/LedgerHQ/speculos/tree/7c7b4e1ddba4cff1a0b80d53f3fd348c266b789c) with [the patch](speculos-slip28.patch) already applied. Follow the [build instructions](slip28-preview/README.md#rebuild) to build from a checkout. Only the developer kit release asset includes the wheel. GitHub's automatic source archives contain the source tree.

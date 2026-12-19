@@ -1,0 +1,44 @@
+[
+  {
+    "case": "wallet",
+    "account": 0,
+    "index": 0,
+    "public": "356e036346283a7a775fce6000660fae57caa28a0eb83c7389e31ed651ff0bd4dd4e9227bbd63004"
+  },
+  {
+    "case": "preview",
+    "account": 0,
+    "index": 0,
+    "public": "558d78d2fa99fc52695e6e97c3c4a7370def3b6686b6677014f60327d4193647e0595424463f74eb"
+  },
+  {
+    "case": "wallet",
+    "account": 0,
+    "index": 1,
+    "public": "5cebcd514593b030dd0592d43f9369e9a31076f823f6ee121fee9c5e1aeafa70b6c6ead5b4a9845e"
+  },
+  {
+    "case": "wallet",
+    "account": 1,
+    "index": 0,
+    "public": "31574c6f69b776e6963390d624d927d9966075bb6b309b9ddca5f2de42e07a954243f3b9f50a5d83"
+  },
+  {
+    "case": "trezor",
+    "account": 0,
+    "index": 0,
+    "public": "fc15fd66a70e21d9b8e39de3ac44c4dd662e558f8aa9fa0e1fcdd887b9318c87c8feee58c6a721ab"
+  },
+  {
+    "case": "glory",
+    "account": 0,
+    "index": 0,
+    "public": "f8f51be54fa2eab46034bf639d5b12eadd84394fc79d24ef176c7b29e2e50fc6e55bfd2986f9dcd1"
+  },
+  {
+    "case": "preview",
+    "account": 10,
+    "index": 2147483647,
+    "public": "fdc5713b0156069980c5e6a0cba04beae798a373df4804eef62ca4de17cbe9baebeff855897c64e3"
+  }
+]
